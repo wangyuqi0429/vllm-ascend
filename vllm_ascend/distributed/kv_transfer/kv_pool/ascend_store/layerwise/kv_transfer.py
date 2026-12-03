@@ -728,6 +728,8 @@ class KVCacheStoreLayerSendingThread(KVCacheStoreLayerSendingThreadBase):
             self.layer_save_finished_events[layer_id].set()
             transfer_tasks.clear()
             self.request_queue.task_done()
+            # Wake the fence early: Queue only signals when unfinished tasks reach zero.
+            self.notify_transfer_progress()
 
     def _handle_request(  # type: ignore[override]
         self, request: list[LayerTransferTask] | _LayerRevokeTask
@@ -737,9 +739,11 @@ class KVCacheStoreLayerSendingThread(KVCacheStoreLayerSendingThreadBase):
                 self._revoke_range_keys(list(request.keys))
             finally:
                 self.request_queue.task_done()
+                self.notify_transfer_progress()
             return
         if not request:
             self.request_queue.task_done()
+            self.notify_transfer_progress()
             return
         if request[0].use_key_major_ranges:
             self._handle_range_layer_tasks(request)
@@ -771,6 +775,7 @@ class KVCacheStoreLayerSendingThread(KVCacheStoreLayerSendingThreadBase):
             self.layer_save_finished_events[layer_id].set()
             request.clear()
             self.request_queue.task_done()
+            self.notify_transfer_progress()
 
     def _copy_gva_layers(self, transfer_tasks: list[LayerTransferTask]) -> bool:
         if self.save_disabled.is_set():

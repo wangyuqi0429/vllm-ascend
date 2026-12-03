@@ -350,6 +350,30 @@ class TestGVALayerTransferFailures(unittest.TestCase):
         thread.request_queue.put([task])
         return thread, store, save_finished, task
 
+    def test_completed_task_notifies_fence_waiters(self):
+        thread, store, save_finished, task = self._make_sending_thread()
+        thread.notify_transfer_progress = MagicMock()
+
+        thread._handle_request([task])
+
+        self.assertEqual(thread.request_queue.unfinished_tasks, 0)
+        thread.notify_transfer_progress.assert_called_once_with()
+
+    def test_exit_on_failure_notifies_fence_waiters(self):
+        thread, store, save_finished, task = self._make_sending_thread()
+        failure = RuntimeError("transfer failed")
+        thread.notify_transfer_progress = MagicMock()
+        with (
+            patch.object(thread, "_initialize_for_transfer", return_value=True),
+            patch.object(thread, "_handle_request", side_effect=failure),
+        ):
+            thread.run()
+
+        self.assertIs(thread._fatal_error, failure)
+        thread.notify_transfer_progress.assert_called_once_with()
+        # The failed request never reaches task_done(); the queue stays open.
+        self.assertEqual(thread.request_queue.unfinished_tasks, 1)
+
     def test_write_finish_failure_completes_layer_and_reports_request(self):
         for missing_copy in (False, True):
             with self.subTest(missing_copy=missing_copy):

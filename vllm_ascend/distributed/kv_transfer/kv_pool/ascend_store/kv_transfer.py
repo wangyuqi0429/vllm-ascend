@@ -190,6 +190,18 @@ class KVTransferThread(threading.Thread):
         if self._fatal_error is not None:
             raise RuntimeError(f"{self.name} failed during asynchronous transfer") from self._fatal_error
 
+    def notify_transfer_progress(self) -> None:
+        """Wake fence waiters after a task completes or the thread fails.
+
+        ``queue.Queue`` only signals ``all_tasks_done`` once the unfinished
+        count reaches zero, but the layerwise fence waits for the save backlog
+        to drop below a non-zero limit and gives up early once the thread has
+        failed. Without this the fence rechecks its predicate only on the poll
+        timeout.
+        """
+        with self.request_queue.all_tasks_done:
+            self.request_queue.all_tasks_done.notify_all()
+
     def set_finished_request(self, req_id):
         with self.done_task_lock:
             self.finished_requests.add(req_id)
@@ -387,6 +399,8 @@ class KVTransferThread(threading.Thread):
                     type(e).__name__,
                     e,
                 )
+                # Queued requests never reach task_done() once the thread exits.
+                self.notify_transfer_progress()
                 return
 
     def _handle_request(self, req_meta: Any):

@@ -1136,6 +1136,77 @@ class TestLayerwiseAttentionSave(unittest.TestCase):
             thread.join(timeout=2)
         self.assertFalse(thread.is_alive())
 
+    def _run_fence_tracking_waits(self, worker, action):
+        """Block in the save fence, apply ``action``, and fail if the fence was
+        released by the poll timeout instead of a notification."""
+        send_queue = worker.kv_send_thread.request_queue
+        condition = send_queue.all_tasks_done
+        original_wait = condition.wait
+        blocked = threading.Event()
+        timed_out = []
+        outcome = {}
+
+        def tracking_wait(timeout=None):
+            blocked.set()
+            notified = original_wait(timeout)
+            if not notified:
+                timed_out.append(True)
+            return notified
+
+        def fence():
+            try:
+                worker._finish_attention_window()
+            except RuntimeError as exc:
+                outcome["error"] = exc
+
+        condition.wait = tracking_wait
+        thread = threading.Thread(target=fence, daemon=True)
+        thread.start()
+        try:
+            self.assertTrue(blocked.wait(timeout=2))
+            action()
+            thread.join(timeout=5)
+        finally:
+            condition.wait = original_wait
+            while not send_queue.empty():
+                send_queue.get_nowait()
+                send_queue.task_done()
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(timed_out, [])
+        return outcome
+
+    def test_save_fence_is_notified_when_backlog_drops_to_limit(self):
+        worker = self.make_worker()
+        send_queue = worker.kv_send_thread.request_queue
+        limit = worker.layerwise_backend.send_fence_backlog()
+
+        def cross_limit():
+            send_queue.get_nowait()
+            send_queue.task_done()
+            worker.kv_send_thread.notify_transfer_progress()
+
+        for _ in range(limit + 1):
+            send_queue.put(object())
+        self._run_fence_tracking_waits(worker, cross_limit)
+        self.assertEqual(send_queue.unfinished_tasks, limit)
+
+    def test_save_fence_is_notified_when_send_thread_fails(self):
+        worker = self.make_worker()
+        send_queue = worker.kv_send_thread.request_queue
+        limit = worker.layerwise_backend.send_fence_backlog()
+
+        def fail_send_thread():
+            worker.kv_send_thread._fatal_error = RuntimeError("transfer failed")
+            worker.kv_send_thread.notify_transfer_progress()
+
+        for _ in range(limit + 1):
+            send_queue.put(object())
+        try:
+            outcome = self._run_fence_tracking_waits(worker, fail_send_thread)
+            self.assertIsInstance(outcome["error"], RuntimeError)
+        finally:
+            worker.kv_send_thread._fatal_error = None
+
     def test_empty_final_layer_still_waits_for_earlier_put(self):
         worker = self.make_worker()
         worker.current_layer = worker.num_layers - 1
