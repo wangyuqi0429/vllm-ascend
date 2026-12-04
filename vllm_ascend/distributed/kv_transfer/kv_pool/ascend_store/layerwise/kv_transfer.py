@@ -502,6 +502,22 @@ class LayerBatchBuilder:
         return self.build_addrs(shared, task.layer_idx_in_group)
 
 
+def _init_layer_batch_builders(
+    thread: Any,
+    group_builders: list[LayerBatchBuilder] | None,
+    token_database: ChunkedTokenDatabase,
+    page_size_bytes: int,
+    num_layers: int,
+) -> None:
+    """Store the per-group builders, defaulting to a single group-0 builder."""
+    thread.group_builders = group_builders
+    thread.layer_batch_builder = (
+        group_builders[0]
+        if group_builders is not None
+        else LayerBatchBuilder(token_database, page_size_bytes, num_layers, group_id=0)
+    )
+
+
 class KVCacheStoreLayerSendingThreadBase(KVTransferThread):
     """Track pending layer saves by request ID across layerwise threads."""
 
@@ -579,16 +595,7 @@ class KVCacheStoreLayerSendingThread(KVCacheStoreLayerSendingThreadBase):
         self._invalid_block_ids_lock = invalid_block_ids_lock or threading.Lock()
         self._active_put_keys: set[str] | None = None
         self._group_put_keys: dict[int, set[str] | None] = {}
-        self.group_builders: list[LayerBatchBuilder] | None = group_builders
-        if group_builders is not None:
-            self.layer_batch_builder = group_builders[0]
-        else:
-            self.layer_batch_builder = LayerBatchBuilder(
-                token_database,
-                page_size_bytes,
-                num_layers,
-                group_id=0,
-            )
+        _init_layer_batch_builders(self, group_builders, token_database, page_size_bytes, num_layers)
 
     def delete_finished_stored_request(self, req_id: str):
         with self.done_task_lock:
@@ -862,16 +869,7 @@ class KVCacheStoreLayerRecvingThread(KVTransferThread):
         self._load_session_lock = load_session_lock or threading.Lock()
         self._active_load_indices: set[int] | None = None
         self._group_load_indices: dict[int, tuple[SharedBlockData, set[int] | None]] = {}
-        self.group_builders: list[LayerBatchBuilder] | None = group_builders
-        if group_builders is not None:
-            self.layer_batch_builder = group_builders[0]
-        else:
-            self.layer_batch_builder = LayerBatchBuilder(
-                token_database,
-                page_size_bytes,
-                num_layers,
-                group_id=0,
-            )
+        _init_layer_batch_builders(self, group_builders, token_database, page_size_bytes, num_layers)
 
     def build_shared_data(self, task: LayerTransferTask) -> SharedBlockData | None:
         """Pre-compute block rows shared by every layer in the task."""
