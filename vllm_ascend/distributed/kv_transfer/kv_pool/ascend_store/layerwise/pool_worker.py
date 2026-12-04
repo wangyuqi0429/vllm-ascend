@@ -961,6 +961,37 @@ class LayerwiseKVPoolWorker(BaseKVPoolWorker):
         for request_identity, request in requests_by_id.items():
             request.load_keys = request_load_keys[request_identity]
 
+    @staticmethod
+    def _layer_block_ranges(
+        request: ReqMeta,
+        block_runs: list[tuple[int, int]],
+        partial_block_index: int | None,
+    ) -> list[LayerBlockRange]:
+        """Map masked block runs to transfer ranges, carrying the partial block once."""
+        ranges: list[LayerBlockRange] = []
+        for run_idx, (run_start_block, run_end_block) in enumerate(block_runs):
+            # The trailing partial block rides on the last run (or on its own
+            # zero-length range) so it is transferred exactly once.
+            is_last_run = run_idx == len(block_runs) - 1
+            ranges.append(
+                LayerBlockRange(
+                    request=request,
+                    start_block=run_start_block,
+                    end_block=run_end_block,
+                    partial_block_index=partial_block_index if is_last_run else None,
+                )
+            )
+        if not block_runs and partial_block_index is not None:
+            ranges.append(
+                LayerBlockRange(
+                    request=request,
+                    start_block=partial_block_index,
+                    end_block=partial_block_index,
+                    partial_block_index=partial_block_index,
+                )
+            )
+        return ranges
+
     def _process_save_for_layer_batch(
         self,
         requests: list[ReqMeta],
@@ -1021,27 +1052,7 @@ class LayerwiseKVPoolWorker(BaseKVPoolWorker):
             )
             if not block_runs and partial_block_index is None:
                 continue
-            for run_idx, (run_start_block, run_end_block) in enumerate(block_runs):
-                # The trailing partial block rides on the last run (or on its
-                # own zero-length range) so it is transferred exactly once.
-                is_last_run = run_idx == len(block_runs) - 1
-                request_block_ranges.append(
-                    LayerBlockRange(
-                        request=request,
-                        start_block=run_start_block,
-                        end_block=run_end_block,
-                        partial_block_index=partial_block_index if is_last_run else None,
-                    )
-                )
-            if not block_runs and partial_block_index is not None:
-                request_block_ranges.append(
-                    LayerBlockRange(
-                        request=request,
-                        start_block=partial_block_index,
-                        end_block=partial_block_index,
-                        partial_block_index=partial_block_index,
-                    )
-                )
+            request_block_ranges.extend(self._layer_block_ranges(request, block_runs, partial_block_index))
         if request_block_ranges:
             self.layer_save_tasks[layer_id].append(
                 LayerTransferTask(
@@ -1355,27 +1366,7 @@ class LayerwiseKVPoolWorker(BaseKVPoolWorker):
                 block_runs = split_runs
             if not block_runs and partial_block_index is None:
                 continue
-            for run_idx, (run_start_block, run_end_block) in enumerate(block_runs):
-                # The trailing partial block rides on the last run (or on its
-                # own zero-length range) so it is transferred exactly once.
-                is_last_run = run_idx == len(block_runs) - 1
-                request_block_ranges.append(
-                    LayerBlockRange(
-                        request=request,
-                        start_block=run_start_block,
-                        end_block=run_end_block,
-                        partial_block_index=partial_block_index if is_last_run else None,
-                    )
-                )
-            if not block_runs and partial_block_index is not None:
-                request_block_ranges.append(
-                    LayerBlockRange(
-                        request=request,
-                        start_block=partial_block_index,
-                        end_block=partial_block_index,
-                        partial_block_index=partial_block_index,
-                    )
-                )
+            request_block_ranges.extend(self._layer_block_ranges(request, block_runs, partial_block_index))
         if request_block_ranges:
             self.layer_load_tasks[layer_id].append(
                 LayerTransferTask(
