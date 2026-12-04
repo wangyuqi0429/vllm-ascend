@@ -232,6 +232,32 @@ def _get_group_spec_ratios(group: object) -> set[int | None]:
     return {getattr(kv_cache_spec, "compress_ratio", None)}
 
 
+def _resolve_group_cache_family(
+    group: object,
+    compress_ratios: Sequence[int] | None,
+    hf_config: Any | None,
+) -> str:
+    spec_ratios = _get_group_spec_ratios(group)
+    if len(spec_ratios) == 1:
+        return infer_cache_family_from_ratio(next(iter(spec_ratios)))
+    if len(spec_ratios) > 1:
+        return "mixed"
+
+    layer_names = list(getattr(group, "layer_names", []))
+    if compress_ratios is None or not layer_names:
+        return "default"
+
+    group_ratios = {_get_layer_compress_ratio(layer_name, compress_ratios, hf_config) for layer_name in layer_names}
+    if len(group_ratios) == 1:
+        return infer_cache_family_from_ratio(next(iter(group_ratios)))
+    logger.debug(
+        "KV cache group has mixed layer compress ratios %s for layers %s; using mixed cache family.",
+        sorted(group_ratios, key=lambda ratio: -1 if ratio is None else ratio),
+        layer_names,
+    )
+    return "mixed"
+
+
 def infer_group_cache_families(
     kv_cache_groups: Sequence[object] | None,
     compress_ratios: Sequence[int] | None,
@@ -239,33 +265,7 @@ def infer_group_cache_families(
 ) -> list[str]:
     if kv_cache_groups is None:
         return ["default"]
-
-    families: list[str] = []
-    for group in kv_cache_groups:
-        spec_ratios = _get_group_spec_ratios(group)
-        if len(spec_ratios) == 1:
-            families.append(infer_cache_family_from_ratio(next(iter(spec_ratios))))
-            continue
-        if len(spec_ratios) > 1:
-            families.append("mixed")
-            continue
-
-        layer_names = list(getattr(group, "layer_names", []))
-        if compress_ratios is None or not layer_names:
-            families.append("default")
-            continue
-
-        group_ratios = {_get_layer_compress_ratio(layer_name, compress_ratios, hf_config) for layer_name in layer_names}
-        if len(group_ratios) == 1:
-            families.append(infer_cache_family_from_ratio(next(iter(group_ratios))))
-        else:
-            logger.debug(
-                "KV cache group has mixed layer compress ratios %s for layers %s; using mixed cache family.",
-                sorted(group_ratios, key=lambda ratio: -1 if ratio is None else ratio),
-                layer_names,
-            )
-            families.append("mixed")
-    return families
+    return [_resolve_group_cache_family(group, compress_ratios, hf_config) for group in kv_cache_groups]
 
 
 def uses_hybrid_kv_cache(scheduler_config: Any, kv_cache_groups: Sequence[Any] | None) -> bool:

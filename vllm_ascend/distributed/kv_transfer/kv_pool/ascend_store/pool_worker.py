@@ -38,9 +38,8 @@ from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.backend import (
     backend_map,
 )
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.backend.base import (
-    get_batch_failed,
-    get_status_codes,
     put_success_flags,
+    summarize_get_results,
     uses_strict_get_results,
 )
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.buffer import DEVICE_BUFFER_ALIGNMENT, BufferDescriptor
@@ -86,6 +85,7 @@ from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.metadata import (
     infer_group_block_sizes,
     infer_group_cache_families,
     infer_tp_mismatch_info,
+    is_kv_save_role,
     uses_hybrid_kv_cache,
 )
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.metrics import (
@@ -229,7 +229,7 @@ class BaseKVPoolWorker(ABC):
         self._invalid_block_ids_lock = threading.Lock()
         self._retired_store_req_ids: set[str] = set()
         self.save_decode_cache = extra_config.get("save_decode_cache", False)
-        self.can_put = self.kv_role in ("kv_producer", "kv_both") or self.save_decode_cache
+        self.can_put = is_kv_save_role(self.kv_role, self.save_decode_cache)
         self.backend = extra_config.get("backend", "mooncake")
         self.backend_name = self.backend.lower()
         kv_cache_groups = kv_cache_config.kv_cache_groups if kv_cache_config is not None else None
@@ -1696,16 +1696,14 @@ class KVPoolWorker(BaseKVPoolWorker):
                 time.perf_counter() - load_get_start,
                 len(key_list_c),
             )
-            if (uses_strict_get_results(self.m_store) or self.enable_partial_hash_hits) and get_batch_failed(
-                ret, key_list_c
-            ):
+            outcome = summarize_get_results(ret, key_list_c)
+            if (uses_strict_get_results(self.m_store) or self.enable_partial_hash_hits) and outcome.failed:
                 self._record_failed_request(request)
                 continue
-            status_codes = get_status_codes(ret, key_list_c)
-            if any(code != 0 for code in status_codes):
+            if any(code != 0 for code in outcome.status_codes):
                 missing_block_ids = record_failed_blocks(
                     block_id_list_c,
-                    status_codes,
+                    outcome.status_codes,
                 )
                 if len(request.block_ids_by_group) == 1:
                     self._record_invalid_blocks_ids(missing_block_ids)
@@ -1893,11 +1891,11 @@ class KVPoolWorker(BaseKVPoolWorker):
             time.perf_counter() - load_get_start,
             len(keys_c),
         )
-        if uses_strict_get_results(self.m_store) and get_batch_failed(ret, keys_c):
+        outcome = summarize_get_results(ret, keys_c)
+        if uses_strict_get_results(self.m_store) and outcome.failed:
             return False
-        status_codes = get_status_codes(ret, keys_c)
-        if any(code != 0 for code in status_codes):
-            missing_block_ids = record_failed_blocks(block_ids_c, status_codes)
+        if any(code != 0 for code in outcome.status_codes):
+            missing_block_ids = record_failed_blocks(block_ids_c, outcome.status_codes)
             with self._invalid_block_ids_lock:
                 self._invalid_block_ids.update(missing_block_ids)
         logger.debug(

@@ -3,7 +3,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from numbers import Integral
-from typing import Any
+from typing import Any, NamedTuple
 
 import torch
 from vllm.config import ParallelConfig
@@ -111,6 +111,18 @@ def get_status_codes(results: list[int] | None, keys: list[str]) -> list[int]:
     if results is None:
         return [1] * len(keys)
     return [int(value) for value in results]
+
+
+class GetOutcome(NamedTuple):
+    """A ``get()`` batch's failure flag and normalized per-key status codes."""
+
+    failed: bool
+    status_codes: list[int]
+
+
+def summarize_get_results(results: list[int] | None, keys: list[str]) -> GetOutcome:
+    """Derive the batch-failure flag and per-key status codes from one get() result."""
+    return GetOutcome(get_batch_failed(results, keys), get_status_codes(results, keys))
 
 
 def get_scheduler_device_id(parallel_config: ParallelConfig) -> int:

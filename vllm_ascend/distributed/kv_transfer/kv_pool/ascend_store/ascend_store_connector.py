@@ -53,6 +53,7 @@ from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.layerwise.pool_wor
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.lookup_key import LookupKeyServer
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.metadata import (
     AscendStoreKVConnectorWorkerMetadata,
+    is_kv_save_role,
 )
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.metrics import (
     AscendStoreKVConnectorStats,
@@ -217,7 +218,7 @@ class AscendStoreConnector(KVConnectorBase_V1, SupportsHMA):
         self.use_block_key_layerwise = self.use_layerwise and self.layerwise_data_plane == LAYERWISE_PLANE_BLOCK_KEY
         self.supports_composite_kv_loads = self.use_layerwise and has_shared_kv_sources(vllm_config)
         self.supports_composite_kv_saves = self.supports_composite_kv_loads
-        self.can_put = self.kv_role in ("kv_producer", "kv_both") or self.save_decode_cache
+        self.can_put = is_kv_save_role(self.kv_role, self.save_decode_cache)
 
         connector_name = vllm_config.kv_transfer_config.kv_connector
         if connector_name == "MooncakeConnectorStoreV1":

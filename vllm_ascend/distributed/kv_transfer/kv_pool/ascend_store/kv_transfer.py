@@ -16,10 +16,9 @@ from vllm.v1.core.kv_cache_utils import maybe_convert_block_hash
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.attention_fence import AttentionLoadGate
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.backend.base import (
     Backend,
-    get_batch_failed,
-    get_status_codes,
     put_success_flags,
     require_aligned_batch_results,
+    summarize_get_results,
     uses_exists_check_before_put,
     uses_strict_get_results,
 )
@@ -1259,19 +1258,19 @@ class KVCacheStoreRecvingThread(_WholeBlockKVTransferThread):
                     time.perf_counter() - load_get_start,
                     len(key_list),
                 )
+            outcome = summarize_get_results(ret, key_list)
             # A hybrid request must acknowledge a failed import as a unit.
             if (
                 memory_locations is not None
                 or len(req_meta.block_ids_by_group) > 1
                 or uses_strict_get_results(self.m_store)
             ):
-                if get_batch_failed(ret, key_list):
+                if outcome.failed:
                     self._finish_failed_receives([req_meta])
                     return
             else:
-                status_codes = get_status_codes(ret, key_list)
-                if any(code != 0 for code in status_codes):
-                    missing_block_ids = record_failed_blocks(block_id_list, status_codes)
+                if any(code != 0 for code in outcome.status_codes):
+                    missing_block_ids = record_failed_blocks(block_id_list, outcome.status_codes)
                     with self._invalid_block_ids_lock:
                         self._invalid_block_ids.update(missing_block_ids)
             logger.debug(
