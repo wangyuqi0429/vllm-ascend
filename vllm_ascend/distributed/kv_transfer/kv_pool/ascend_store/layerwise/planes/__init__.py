@@ -15,6 +15,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.backend.base import (
+    LAYERWISE_PLANE_BLOCK_KEY,
+    LAYERWISE_PLANE_GVA,
+)
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.layerwise.planes.base import (
     LayerwiseDataPlane,
 )
@@ -41,8 +45,8 @@ __all__ = [
 def make_data_plane(worker: LayerwiseKVPoolWorker) -> LayerwiseDataPlane:
     """Bind the data-plane strategy matching the selected backend."""
     plane = worker.layerwise_data_plane
-    if plane == "block_key":
+    if plane == LAYERWISE_PLANE_BLOCK_KEY:
         return BlockKeyDataPlane(worker)
-    if plane == "gva":
+    if plane == LAYERWISE_PLANE_GVA:
         return GvaDataPlane(worker)
     raise ValueError(f"Layerwise data plane {plane!r} is not supported by the layerwise worker")

@@ -37,6 +37,12 @@ from vllm_ascend.core.kv_cache_placement import map_kvpp_layers_to_owners
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.backend import (
     backend_map,
 )
+from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.backend.base import (
+    get_batch_failed,
+    get_status_codes,
+    put_success_flags,
+    uses_strict_get_results,
+)
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.buffer import DEVICE_BUFFER_ALIGNMENT, BufferDescriptor
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.coordinator import (
     AscendStoreCoordinator,
@@ -1082,7 +1088,7 @@ class BaseKVPoolWorker(ABC):
                     hits.append(0)
                     continue
 
-                res = self.m_store.exists(keys)  # type: ignore[assignment]
+                res: list[int] = self.m_store.exists(keys)
 
                 if use_layerwise:
                     res = self.check_all_layers_exists(
@@ -1093,14 +1099,14 @@ class BaseKVPoolWorker(ABC):
                     hit_end = 0
                     for index in range(len(ends) - 1, -1, -1):
                         if (
-                            res[index] == 1  # type: ignore[index]
+                            res[index] == 1
                             and ends[index] % self.cache_transfer_granularity == 0
                         ):
                             hit_end = ends[index]
                             break
                 else:
                     hit_end = ends[-1]
-                    for index, value in enumerate(res):  # type: ignore[arg-type]
+                    for index, value in enumerate(res):
                         if value != 1:
                             hit_end = 0
                             for hit_index in range(index, 0, -1):
@@ -1350,7 +1356,7 @@ class BaseKVPoolWorker(ABC):
 
                 multi_tp_keys = self._expand_lookup_keys_by_rank(keys, group_id)
                 num_ranks = len(multi_tp_keys) // len(keys)
-                res = self.m_store.exists(multi_tp_keys)  # type: ignore[assignment]
+                res: list[int] = self.m_store.exists(multi_tp_keys)
                 num_block = len(keys)
                 if use_layerwise:
                     res = self.check_all_layers_exists(
@@ -1359,7 +1365,7 @@ class BaseKVPoolWorker(ABC):
                     )
                     num_block = len(keys) // (getattr(self, "layerwise_key_layers", 0) or self.num_layers)
                 multi_tp_values = [
-                    res[i * num_block : (i + 1) * num_block]  # type: ignore[index]
+                    res[i * num_block : (i + 1) * num_block]
                     for i in range(num_ranks)
                 ]
                 logger.debug(
@@ -1369,9 +1375,9 @@ class BaseKVPoolWorker(ABC):
                     group_id,
                     len(keys),
                     len(multi_tp_keys),
-                    sum(1 for value in res if value == 1),  # type: ignore[union-attr]
+                    sum(1 for value in res if value == 1),
                     len(res),
-                    list(res[: min(12, len(res))]),  # type: ignore[index]
+                    list(res[: min(12, len(res))]),
                     multi_tp_keys[:3],
                 )
                 if group_id < len(self.group_uses_align_state) and self.group_uses_align_state[group_id]:
@@ -1690,30 +1696,16 @@ class KVPoolWorker(BaseKVPoolWorker):
                 time.perf_counter() - load_get_start,
                 len(key_list_c),
             )
-            if (self.backend_name == "memcache" or self.enable_partial_hash_hits) and (
-                ret is None or len(ret) != len(key_list_c) or any(r != 0 for r in ret)
+            if (uses_strict_get_results(self.m_store) or self.enable_partial_hash_hits) and get_batch_failed(
+                ret, key_list_c
             ):
                 self._record_failed_request(request)
                 continue
-            if ret is not None and any(r != 0 for r in ret):
+            status_codes = get_status_codes(ret, key_list_c)
+            if any(code != 0 for code in status_codes):
                 missing_block_ids = record_failed_blocks(
                     block_id_list_c,
-                    ret,
-                )
-                if len(request.block_ids_by_group) == 1:
-                    self._record_invalid_blocks_ids(missing_block_ids)
-                elif missing_block_ids:
-                    logger.error(
-                        "KV load failed for hybrid request %s. "
-                        "Skip invalid-block fallback to avoid scheduler crash. "
-                        "failed_blocks=%s",
-                        request.req_id,
-                        missing_block_ids,
-                    )
-            elif ret is None:
-                missing_block_ids = record_failed_blocks(
-                    block_id_list_c,
-                    [1] * len(block_id_list_c),
+                    status_codes,
                 )
                 if len(request.block_ids_by_group) == 1:
                     self._record_invalid_blocks_ids(missing_block_ids)
@@ -1901,14 +1893,11 @@ class KVPoolWorker(BaseKVPoolWorker):
             time.perf_counter() - load_get_start,
             len(keys_c),
         )
-        if self.backend_name == "memcache" and (ret is None or len(ret) != len(keys_c) or any(r != 0 for r in ret)):
+        if uses_strict_get_results(self.m_store) and get_batch_failed(ret, keys_c):
             return False
-        if ret is not None and any(r != 0 for r in ret):
-            missing_block_ids = record_failed_blocks(block_ids_c, ret)
-            with self._invalid_block_ids_lock:
-                self._invalid_block_ids.update(missing_block_ids)
-        elif ret is None:
-            missing_block_ids = record_failed_blocks(block_ids_c, [1] * len(block_ids_c))
+        status_codes = get_status_codes(ret, keys_c)
+        if any(code != 0 for code in status_codes):
+            missing_block_ids = record_failed_blocks(block_ids_c, status_codes)
             with self._invalid_block_ids_lock:
                 self._invalid_block_ids.update(missing_block_ids)
         logger.debug(
@@ -1981,22 +1970,18 @@ class KVPoolWorker(BaseKVPoolWorker):
             missing_keys[:3],
         )
         put_result = self.m_store.put(missing_keys, missing_addrs, missing_sizes)
-        if isinstance(put_result, list):
-            if len(put_result) != len(missing_keys):
-                logger.error(
-                    "KV store backend returned %s results for %s TP-mismatch keys", len(put_result), len(missing_keys)
-                )
-                return False
-            put_failed = not all(put_result)
-        else:
-            put_failed = put_result is False
+        successes = put_success_flags(put_result, missing_keys)
+        if len(successes) != len(missing_keys):
+            logger.error(
+                "KV store backend returned %s results for %s TP-mismatch keys", len(successes), len(missing_keys)
+            )
+            return False
+        put_failed = not all(successes)
 
         if self.enable_kv_events:
-            successful_missing_indices = (
-                {physical_idx for physical_idx, succeeded in zip(missing_indices, put_result, strict=True) if succeeded}
-                if isinstance(put_result, list)
-                else (set() if put_failed else set(missing_indices))
-            )
+            successful_missing_indices = {
+                physical_idx for physical_idx, succeeded in zip(missing_indices, successes, strict=True) if succeeded
+            }
             completed_block_indices = {
                 block_idx
                 for block_idx in {index // physical_keys_per_block for index in missing_indices}

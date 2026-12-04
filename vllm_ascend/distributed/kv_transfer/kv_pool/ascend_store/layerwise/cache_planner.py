@@ -15,6 +15,7 @@ from vllm.v1.kv_cache_interface import KVCacheConfig, KVCacheSpec, KVCacheTensor
 from vllm_ascend.core.kv_cache_compat import KVCacheGroupSpec, LegacyMambaSpec
 from vllm_ascend.core.kv_cache_interface import is_prefix_cacheable
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.backend import get_backend_class
+from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.backend.base import LAYERWISE_PLANE_GVA
 
 from .layerwise_cache_layout import (
     LayerwiseCacheConfig,
@@ -76,7 +77,7 @@ def get_layerwise_gva_config(kv_transfer_config: Any) -> dict[str, Any] | None:
     if extra_config is None:
         return None
     backend_class = get_backend_class(str(extra_config.get("backend", "mooncake")))
-    if backend_class is not None and backend_class.layerwise_data_plane == "gva":
+    if backend_class is not None and backend_class.layerwise_data_plane == LAYERWISE_PLANE_GVA:
         return extra_config
     return None
 

@@ -16,7 +16,12 @@ from vllm.v1.core.kv_cache_utils import maybe_convert_block_hash
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.attention_fence import AttentionLoadGate
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.backend.base import (
     Backend,
+    get_batch_failed,
+    get_status_codes,
+    put_success_flags,
     require_aligned_batch_results,
+    uses_exists_check_before_put,
+    uses_strict_get_results,
 )
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.buffer import MemoryLocation
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.metadata import (
@@ -317,9 +322,9 @@ class KVTransferThread(threading.Thread):
         :return: A bool list where True means the key exists in store.
         """
         try:
-            res = self.m_store.exists(keys)  # type: ignore[assignment]
+            res: list[int] = self.m_store.exists(keys)
             exists_list = [False] * len(keys)
-            for index, value in enumerate(res):  # type: ignore[arg-type]
+            for index, value in enumerate(res):
                 exists_list[index] = value == 1
             return exists_list
         except Exception as e:
@@ -336,7 +341,7 @@ class KVTransferThread(threading.Thread):
         Callers that need the exact newly stored key set, such as KV event
         publishers, can force connector-side filtering.
         """
-        if not require_exists_check and not self.m_store.requires_exists_before_put:
+        if not require_exists_check and not uses_exists_check_before_put(self.m_store):
             return list(range(len(keys)))
         exists_states = self.lookup(keys)
         return [index for index, exists in enumerate(exists_states) if not exists]
@@ -759,10 +764,8 @@ class KVCacheStoreSendingThread(_WholeBlockKVTransferThread):
         adds = [boundary_values[key][0] for key in keys]
         sizes = [boundary_values[key][1] for key in keys]
         result = self.m_store.put(keys, adds, sizes)
-        if isinstance(result, list):
-            if len(result) != len(keys) or not all(result):
-                return False
-        elif result is False:
+        successes = put_success_flags(result, keys)
+        if len(successes) != len(keys) or not all(successes):
             return False
         return True
 
@@ -1051,16 +1054,18 @@ class KVCacheStoreSendingThread(_WholeBlockKVTransferThread):
                     MemoryLocation.HOST if group_id in self.host_memory_group_ids else MemoryLocation.DEVICE
                 )
                 put_result = self.m_store.put(keys, addrs, sizes, memory_location=memory_location)
+                # A Host bulk transfer must report a status explicitly.
                 if put_result is None:
                     logger.error("KV store returned no bulk PUT status for request %s", req_id)
                     return False
             else:
                 put_result = self.m_store.put(keys, addrs, sizes)
-            if isinstance(put_result, list):
-                if len(put_result) != len(keys):
-                    logger.error("KV store backend returned %s results for %s keys", len(put_result), len(keys))
-                    return False
-                if not all(put_result):
+            successes = put_success_flags(put_result, keys)
+            if len(successes) != len(keys):
+                logger.error("KV store backend returned %s results for %s keys", len(successes), len(keys))
+                return False
+            if not all(successes):
+                if isinstance(put_result, list):
                     # PP expansion keeps each logical key's physical keys
                     # contiguous. Publish only fully stored logical blocks.
                     physical_keys_per_logical = len(put_result) // logical_key_count
@@ -1071,9 +1076,8 @@ class KVCacheStoreSendingThread(_WholeBlockKVTransferThread):
                     ]
                     self._record_cpu_store_events(req_meta, group_id, token_len, successful_ranges)
                     logger.error("KV store backend partially failed to put request %s", req_id)
-                    return False
-            elif put_result is False:
-                logger.error("KV store backend failed to put request %s", req_id)
+                else:
+                    logger.error("KV store backend failed to put request %s", req_id)
                 return False
             self._record_cpu_store_events(req_meta, group_id, token_len, stored_ranges)
         return True
@@ -1259,15 +1263,17 @@ class KVCacheStoreRecvingThread(_WholeBlockKVTransferThread):
             if (
                 memory_locations is not None
                 or len(req_meta.block_ids_by_group) > 1
-                or getattr(self.m_store, "strict_get_results", False) is True
+                or uses_strict_get_results(self.m_store)
             ):
-                if ret is None or len(ret) != len(key_list) or any(r != 0 for r in ret):
+                if get_batch_failed(ret, key_list):
                     self._finish_failed_receives([req_meta])
                     return
-            elif ret is None or any(r != 0 for r in ret):
-                missing_block_ids = record_failed_blocks(block_id_list, ret if ret is not None else [1] * len(key_list))
-                with self._invalid_block_ids_lock:
-                    self._invalid_block_ids.update(missing_block_ids)
+            else:
+                status_codes = get_status_codes(ret, key_list)
+                if any(code != 0 for code in status_codes):
+                    missing_block_ids = record_failed_blocks(block_id_list, status_codes)
+                    with self._invalid_block_ids_lock:
+                        self._invalid_block_ids.update(missing_block_ids)
             logger.debug(
                 "KV pool async recv backend get returned request=%s token_len=%d groups=%s keys=%d",
                 req_id,

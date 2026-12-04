@@ -18,6 +18,7 @@ from vllm.utils.network_utils import get_ip
 from vllm_ascend.ascend_config import get_ascend_config
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.backend import mooncake_layerwise
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.backend.base import (
+    LAYERWISE_PLANE_BLOCK_KEY,
     QOS_VALUE_MAX,
     QOS_VALUE_MIN,
     QOS_WARNING_THRESHOLD,
@@ -318,7 +319,7 @@ def _inject_store_qos(extra_config: dict[str, Any] | None) -> None:
 
 
 class MooncakeBackend(Backend):
-    layerwise_data_plane = "block_key"
+    layerwise_data_plane = LAYERWISE_PLANE_BLOCK_KEY
     LAYERWISE_SEND_FENCE_BACKLOG = 8
 
     @classmethod

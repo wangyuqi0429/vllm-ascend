@@ -13,6 +13,10 @@ from vllm_ascend.ascend_config import KVPPConfig
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.backend import (
     resolve_backend,
 )
+from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.backend.base import (
+    LAYERWISE_PLANE_BLOCK_KEY,
+    LAYERWISE_PLANE_GVA,
+)
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.dspark_prefix_cache import DSparkPrefixKeys
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.layerwise.layerwise_cache_layout import (
     get_layerwise_reuse_backing_bytes,
@@ -42,13 +46,13 @@ class LayerwiseKVPoolScheduler(BaseKVPoolScheduler):
         self.layerwise_data_plane = (
             self.layerwise_backend.layerwise_data_plane if self.layerwise_backend is not None else None
         )
-        if use_layerwise and self.layerwise_data_plane not in ("block_key", "gva"):
+        if use_layerwise and self.layerwise_data_plane not in (LAYERWISE_PLANE_BLOCK_KEY, LAYERWISE_PLANE_GVA):
             raise ValueError(
                 f"Backend {backend_name!r} does not support layerwise KV pooling: "
                 f"unsupported layerwise_data_plane={self.layerwise_data_plane!r}"
             )
-        self.use_block_key_layerwise = use_layerwise and self.layerwise_data_plane == "block_key"
-        self.use_layerwise_transfer = use_layerwise and self.layerwise_data_plane == "gva"
+        self.use_block_key_layerwise = use_layerwise and self.layerwise_data_plane == LAYERWISE_PLANE_BLOCK_KEY
+        self.use_layerwise_transfer = use_layerwise and self.layerwise_data_plane == LAYERWISE_PLANE_GVA
         self.dspark_prefix_keys: DSparkPrefixKeys | None = None
         self.dspark_draft_only_group_ids = frozenset(getattr(kv_cache_config, "dspark_draft_only_group_ids", ()))
         super().__init__(vllm_config, use_layerwise, kv_cache_config)

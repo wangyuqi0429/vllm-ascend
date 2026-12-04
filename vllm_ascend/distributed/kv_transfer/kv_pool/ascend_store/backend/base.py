@@ -60,6 +60,59 @@ def require_aligned_batch_results(
     return values
 
 
+def uses_strict_get_results(store: Any) -> bool:
+    """Whether a partially failed batch get must fail the whole request.
+
+    Single source of truth for the ``Backend.strict_get_results`` capability so
+    callers never branch on the backend name. The flag is a literal ``bool``
+    defined on ``Backend`` (``True`` only for backends requiring it).
+    """
+    return getattr(store, "strict_get_results", False) is True
+
+
+def uses_exists_check_before_put(store: Any) -> bool:
+    """Whether put must be preceded by a connector-side existence check.
+
+    Single source of truth for the ``Backend.requires_exists_before_put``
+    capability so callers stop re-deriving it with a per-call ``getattr``
+    default.
+    """
+    return bool(getattr(store, "requires_exists_before_put", True))
+
+
+def put_success_flags(results: bool | list[bool] | None, keys: list[str]) -> list[bool]:
+    """Normalize a backend ``put()`` tri-state result to one flag per key.
+
+    ``list[bool]`` is returned as one flag per key (the caller validates the
+    length); a bare ``bool`` is broadcast to every key; ``None`` marks a
+    legacy backend that reports failures by raising, so it counts as success.
+    """
+    if isinstance(results, list):
+        return [bool(value) for value in results]
+    return [results is not False] * len(keys)
+
+
+def get_batch_failed(results: list[int] | None, keys: list[str]) -> bool:
+    """Whether a backend ``get()`` result must fail the whole batch.
+
+    True when the backend reported no status, returned the wrong number of
+    per-key statuses, or reported any non-zero (failed) status.
+    """
+    return results is None or len(results) != len(keys) or any(value != 0 for value in results)
+
+
+def get_status_codes(results: list[int] | None, keys: list[str]) -> list[int]:
+    """Normalize a backend ``get()`` result to one status per key.
+
+    Backends report zero on success and a non-zero status on failure; ``None``
+    (the batch could not be attempted) expands to a failed status for every
+    key so callers can handle failures uniformly.
+    """
+    if results is None:
+        return [1] * len(keys)
+    return [int(value) for value in results]
+
+
 def get_scheduler_device_id(parallel_config: ParallelConfig) -> int:
     """Resolve a scheduler's device without creating an NPU context."""
     assigned_ids = parallel_config.assigned_physical_gpu_ids
@@ -71,6 +124,13 @@ def get_scheduler_device_id(parallel_config: ParallelConfig) -> int:
 
 def set_scheduler_device(parallel_config: ParallelConfig) -> None:
     torch.npu.set_device(get_scheduler_device_id(parallel_config))
+
+
+# Values of ``Backend.layerwise_data_plane``: the layerwise data plane a
+# backend implements. Callers compare against these constants instead of
+# repeating raw string literals.
+LAYERWISE_PLANE_BLOCK_KEY = "block_key"
+LAYERWISE_PLANE_GVA = "gva"
 
 
 class Backend(ABC):

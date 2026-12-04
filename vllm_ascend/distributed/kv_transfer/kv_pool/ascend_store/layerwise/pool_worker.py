@@ -30,7 +30,10 @@ from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.backend import (
     get_backend_class,
 )
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.backend.base import (
+    LAYERWISE_PLANE_BLOCK_KEY,
+    LAYERWISE_PLANE_GVA,
     require_aligned_batch_results,
+    uses_exists_check_before_put,
 )
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.backend.session_tracker import (
     LayerwiseSessionTracker,
@@ -117,8 +120,8 @@ class LayerwiseKVPoolWorker(BaseKVPoolWorker):
         self.layerwise_data_plane = (
             self.layerwise_backend.layerwise_data_plane if self.layerwise_backend is not None else None
         )
-        self.use_block_key_layerwise = self.layerwise_data_plane == "block_key"
-        self.use_layerwise_transfer = self.layerwise_data_plane == "gva"
+        self.use_block_key_layerwise = self.layerwise_data_plane == LAYERWISE_PLANE_BLOCK_KEY
+        self.use_layerwise_transfer = self.layerwise_data_plane == LAYERWISE_PLANE_GVA
         self.has_shared_kv = has_shared_kv_sources(vllm_config)
         self._step_load_keys: set[str] = set()
         # Request ID -> cache group ID -> request block index -> private pool key.
@@ -851,7 +854,7 @@ class LayerwiseKVPoolWorker(BaseKVPoolWorker):
         """
         if not keys:
             return []
-        if not getattr(self.m_store, "requires_exists_before_put", True):
+        if not uses_exists_check_before_put(self.m_store):
             return keys
         exists = getattr(self.m_store, "exists", None)
         if not callable(exists):

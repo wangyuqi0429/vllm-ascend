@@ -35,6 +35,10 @@ from vllm.v1.request import Request
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.backend import (
     get_backend_class,
 )
+from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.backend.base import (
+    LAYERWISE_PLANE_BLOCK_KEY,
+    LAYERWISE_PLANE_GVA,
+)
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.dspark_prefix_cache import DSparkPrefixKeys
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.hisparse.layout import has_hisparse_cache_layout
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.layerwise.layerwise_cache_layout import (
@@ -210,7 +214,7 @@ class AscendStoreConnector(KVConnectorBase_V1, SupportsHMA):
                 )
         self.backend_class = get_backend_class(self.backend_name) if self.use_layerwise else None
         self.layerwise_data_plane = self.backend_class.layerwise_data_plane if self.backend_class is not None else None
-        self.use_block_key_layerwise = self.use_layerwise and self.layerwise_data_plane == "block_key"
+        self.use_block_key_layerwise = self.use_layerwise and self.layerwise_data_plane == LAYERWISE_PLANE_BLOCK_KEY
         self.supports_composite_kv_loads = self.use_layerwise and has_shared_kv_sources(vllm_config)
         self.supports_composite_kv_saves = self.supports_composite_kv_loads
         self.can_put = self.kv_role in ("kv_producer", "kv_both") or self.save_decode_cache
@@ -256,7 +260,7 @@ class AscendStoreConnector(KVConnectorBase_V1, SupportsHMA):
         alone does not identify its SFA PD sibling. Other serving paths do not
         change their keys or layerwise hook layout.
         """
-        if not self.use_layerwise or self.layerwise_data_plane != "gva" or self.kv_role != "kv_producer":
+        if not self.use_layerwise or self.layerwise_data_plane != LAYERWISE_PLANE_GVA or self.kv_role != "kv_producer":
             return False
         keys = DSparkPrefixKeys.from_config(vllm_config)
         if keys is None:

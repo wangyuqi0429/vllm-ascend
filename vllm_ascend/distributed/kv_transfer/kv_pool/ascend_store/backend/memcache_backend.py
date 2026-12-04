@@ -15,6 +15,7 @@ from vllm.distributed.utils import get_pp_indices
 from vllm.logger import logger
 
 from vllm_ascend.distributed.kv_transfer.kv_pool.ascend_store.backend.base import (
+    LAYERWISE_PLANE_GVA,
     QOS_VALUE_MAX,
     QOS_VALUE_MIN,
     QOS_WARNING_THRESHOLD,
@@ -231,7 +232,7 @@ def _inject_device_ub_qos(extra_config: dict[str, Any] | None) -> None:
 
 
 class MemcacheBackend(Backend):
-    layerwise_data_plane = "gva"
+    layerwise_data_plane = LAYERWISE_PLANE_GVA
 
     @classmethod
     def bind_layerwise_keys(
